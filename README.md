@@ -6,6 +6,12 @@
 
 JWTInspector is a small command-line tool that decodes a JSON Web Token, prints the header and payload, and flags common problems such as `alg: none`, weak HMAC secrets, bad expiry claims and risky headers. It does not verify signatures unless you ask, and then only HMAC. A single-file `index.html` does the same decoding in the browser, with no network calls.
 
+## Screenshots
+
+![JWTInspector browser page](screenshots/inspector.jpg)
+
+The page shows the bundled fake sample token.
+
 ## Overview
 
 Use it to review tokens from your own apps or from a lab. Nothing leaves your machine. The tests use only fake, hand-made tokens.
@@ -22,7 +28,7 @@ Use it to review tokens from your own apps or from a lab. Nothing leaves your ma
 - Flags claims whose names look like secrets, keys, passwords or personal data
 - Optional `--verify-secret` to check an HMAC signature (HS256, HS384, HS512 only)
 - Severity levels (critical, high, medium, low, info) and `--json` output
-- Browser version in `index.html`: paste a token, see the same decode and checks
+- Browser version in `index.html`: paste a token and get the same decode and checks. It tries the built-in secret list and any extra secrets you paste, but skips the 3-character brute force
 
 ## Usage
 
@@ -48,6 +54,8 @@ Run the tests:
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
+
+Browser version: open `index.html` in any modern browser. It works offline, from a file.
 
 ## Requirements
 

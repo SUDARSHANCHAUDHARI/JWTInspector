@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JWTInspector</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;--critical:#ff5c5c;--high:#f0883e;--medium:#d29922;--low:#58a6ff;--info:#8b949e;--ok:#3fb950}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+header{padding:20px 28px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:20px}
+h2{margin:0 0 10px;font-size:15px}
+.sub{color:var(--muted);font-size:12px}
+main{padding:24px 28px;display:grid;gap:18px;max-width:1000px;margin:0 auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
+textarea,input{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+textarea{resize:vertical}
+label{display:block;color:var(--muted);font-size:12px;margin:10px 0 4px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:700px){.row{grid-template-columns:1fr}}
+button{background:#238636;color:#fff;border:0;border-radius:6px;padding:8px 16px;font:inherit;cursor:pointer;margin-top:12px}
+pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.sev{display:inline-block;min-width:68px;text-align:center;padding:0 8px;border-radius:10px;font-size:11px;font-weight:700;color:#0d1117;margin-right:8px}
+.sev.critical{background:var(--critical)}.sev.high{background:var(--high)}.sev.medium{background:var(--medium)}.sev.low{background:var(--low)}.sev.info{background:var(--info)}
+.finding{padding:8px 0;border-bottom:1px solid var(--line)}
+.finding:last-child{border-bottom:0}
+.detail{color:var(--muted);font-size:12px;margin-left:80px}
+.err{color:var(--critical)}
+.note{color:var(--muted);font-size:12px}
+.summary{margin-bottom:8px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>JWTInspector</h1>
+  <div class="sub">Decodes in your browser. Nothing is sent anywhere. The signature is only checked if you give an HMAC secret.</div>
+</header>
+<main>
+  <section class="panel">
+    <h2>Token</h2>
+    <textarea id="token" rows="4" spellcheck="false" placeholder="Paste a JWT here"></textarea>
+    <div class="row">
+      <div>
+        <label for="wordlist">Extra secrets to try (one per line, optional)</label>
+        <textarea id="wordlist" rows="3" spellcheck="false"></textarea>
+      </div>
+      <div>
+        <label for="verify">Verify HMAC signature with this secret (optional)</label>
+        <input id="verify" type="text" spellcheck="false" autocomplete="off">
+        <div class="note">HS256, HS384 and HS512 only.</div>
+      </div>
+    </div>
+    <button id="go" type="button">Inspect</button>
+    <button id="sample" type="button" style="background:#30363d">Load a fake sample token</button>
+  </section>
+  <section class="panel" id="out" hidden>
+    <div id="error" class="err"></div>
+    <div id="result">
+      <h2>Findings</h2>
+      <div class="summary" id="summary"></div>
+      <div id="findings"></div>
+    </div>
+  </section>
+  <section class="panel" id="decoded" hidden>
+    <div class="row">
+      <div><h2>Header</h2><pre id="header"></pre></div>
+      <div><h2>Payload</h2><pre id="payload"></pre><div class="note" id="times"></div></div>
+    </div>
+  </section>
+  <p class="note">The command-line tool also tries every secret up to 3 lowercase letters or digits. This page tries the built-in list and your extra secrets.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var SEVERITIES = ["critical", "high", "medium", "low", "info"];
+  var DAY = 86400;
+  var LONG = [[365 * DAY, "high"], [30 * DAY, "medium"], [DAY, "low"]];
+  var HMAC = { HS256: ["SHA-256", 64], HS384: ["SHA-384", 128], HS512: ["SHA-512", 128] };
+  var KNOWN = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512", "EdDSA", "ES256K"];
+  var WEAK = ["", "secret", "secret123", "secretkey", "secret-key", "secret_key", "supersecret", "super-secret",
+    "supersecretkey", "mysecret", "my-secret", "my_secret", "mysecretkey", "password", "password1",
+    "password123", "passw0rd", "changeme", "change-me", "admin", "admin123", "root", "jwt", "jwt-secret",
+    "jwt_secret", "jwtsecret", "jwtsecretkey", "jwt-key", "token", "tokensecret", "key", "private",
+    "test", "testing", "test123", "demo", "default", "example", "your-256-bit-secret", "your-secret",
+    "your_secret_key", "yoursecret", "123456", "12345678", "123456789", "1234567890", "qwerty", "letmein",
+    "welcome", "s3cr3t", "s3cret", "hunter2", "abc123", "iloveyou", "dev", "development", "prod", "HS256",
+    "shhhhh", "keyboard cat", "app-secret", "appsecret", "api-secret", "apisecret", "signing-key"];
+  var KID_PATTERNS = [
+    ["path traversal", /\.\.[\/\\]|^\/|^[a-zA-Z]:\\|\/dev\/|\/etc\/|\/proc\//i],
+    ["SQL injection", /'|"|--|;|\bunion\b|\bselect\b|\bor\b\s+\d|\bdrop\b/i],
+    ["command injection", /[|`]|\$\(|&&|;\s*\w/],
+    ["URL", /^[a-z][a-z0-9+.-]*:\/\//i],
+    ["null byte", /\x00|%00/]
+  ];
+  var SECRET_KEYS = /pass(word|wd)?$|^pwd$|secret|private[_-]?key|api[_-]?key|apikey|access[_-]?key|credential/i;
+  var TOKEN_KEYS = /(^|[_-])(token|auth)([_-]|$)/i;
+  var PII_HIGH = /ssn|social[_-]?security|credit[_-]?card|card[_-]?number|\bcvv\b|passport/i;
+  var PII_LOW = /e[-_]?mail|phone|mobile|birth|dob|address|salary/i;
+  var VALUE_PATTERNS = [
+    ["critical", "a private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+    ["high", "an AWS access key id", /\bAKIA[0-9A-Z]{16}\b/],
+    ["high", "a GitHub token", /\bgh[pousr]_[A-Za-z0-9]{36,}\b/],
+    ["low", "an email address", /^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/]
+  ];
+  var SAMPLE = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZW1vLXVzZXIiLCJuYW1lIjoiRGVtbyBVc2VyIiwiZW1haWwiOiJkZW1vQGV4YW1wbGUuY29tIiwicGFzc3dvcmQiOiJub3QtYS1yZWFsLXBhc3N3b3JkIiwiaWF0IjoxNzY3MjI1NjAwfQ.7G8DiH6k4lauPrCyIl87xifZ0eMpuE-5DRpof_-mgy8";
+
+  function $(id) { return document.getElementById(id); }
+  function isNum(v) { return typeof v === "number" && isFinite(v); }
+  function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+  function f(severity, code, title, detail) { return { severity: severity, code: code, title: title, detail: detail || "" }; }
+  function fmtTime(s) {
+    var d = new Date(s * 1000);
+    return isNaN(d.getTime()) ? "out of range" : d.toISOString().replace(/\.\d+Z$/, "Z");
+  }
+  function fmtSpan(s) {
+    s = Math.floor(Math.abs(s));
+    if (s >= DAY) { return (s / DAY).toFixed(1) + " days"; }
+    if (s >= 3600) { return (s / 3600).toFixed(1) + " hours"; }
+    return s + " seconds";
+  }
+
+  function b64urlBytes(seg) {
+    if (/[^A-Za-z0-9_-]/.test(seg)) { throw new Error("segment is not base64url"); }
+    var s = seg.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) { s += "="; }
+    var bin;
+    try { bin = atob(s); } catch (e) { throw new Error("segment is not valid base64url"); }
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out;
+  }
+  function decodeJson(seg, name) {
+    var text, value;
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(b64urlBytes(seg)); }
+    catch (e) { throw new Error(name + " is not valid text: " + e.message); }
+    try { value = JSON.parse(text); } catch (e) { throw new Error(name + " is not valid JSON: " + e.message); }
+    if (!isObj(value)) { throw new Error(name + " must be a JSON object"); }
+    return value;
+  }
+  function parse(token) {
+    var text = (token || "").trim();
+    if (/^bearer /i.test(text)) { text = text.slice(7).trim(); }
+    if (!text) { throw new Error("empty token"); }
+    var parts = text.split(".");
+    if (parts.length === 5) { throw new Error("this looks like an encrypted token (JWE); only signed tokens (JWS) can be decoded"); }
+    if (parts.length !== 3) { throw new Error("expected 3 dot-separated parts, found " + parts.length); }
+    return {
+      header: decodeJson(parts[0], "header"),
+      payload: decodeJson(parts[1], "payload"),
+      signature: parts[2] ? b64urlBytes(parts[2]) : new Uint8Array(0),
+      signingInput: new TextEncoder().encode(parts[0] + "." + parts[1])
+    };
+  }
+
+  // HMAC built on SubtleCrypto digest, because importKey refuses an empty key.
+  function concat(a, b) { var o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
+  async function hmac(alg, key, msg) {
+    var hash = HMAC[alg][0], block = HMAC[alg][1];
+    if (key.length > block) { key = new Uint8Array(await crypto.subtle.digest(hash, key)); }
+    var k = new Uint8Array(block); k.set(key);
+    var ipad = k.map(function (b) { return b ^ 0x36; });
+    var opad = k.map(function (b) { return b ^ 0x5c; });
+    var inner = new Uint8Array(await crypto.subtle.digest(hash, concat(ipad, msg)));
+    return new Uint8Array(await crypto.subtle.digest(hash, concat(opad, inner)));
+  }
+  function same(a, b) {
+    if (a.length !== b.length) { return false; }
+    var d = 0;
+    for (var i = 0; i < a.length; i++) { d |= a[i] ^ b[i]; }
+    return d === 0;
+  }
+  async function guess(alg, parsed, extra) {
+    var enc = new TextEncoder();
+    var all = WEAK.concat(extra);
+    for (var i = 0; i < all.length; i++) {
+      if (same(await hmac(alg, enc.encode(all[i]), parsed.signingInput), parsed.signature)) { return all[i]; }
+    }
+    return null;
+  }
+
+  function walk(value, path, out) {
+    if (isObj(value)) {
+      Object.keys(value).forEach(function (k) {
+        var here = path ? path + "." + k : k;
+        out.push([here, k, value[k]]);
+        walk(value[k], here, out);
+      });
+    } else if (Array.isArray(value)) {
+      value.forEach(function (item, i) { walk(item, path + "[" + i + "]", out); });
+    }
+    return out;
+  }
+
+  async function inspect(token, extra, verifySecret) {
+    var parsed = parse(token), header = parsed.header, payload = parsed.payload, out = [];
+    var now = Date.now() / 1000, alg = header.alg, sig = parsed.signature;
+
+    if (!("alg" in header) || alg === null) {
+      out.push(f("high", "alg-missing", "No alg in the header", "The verifier has to guess the algorithm."));
+    } else if (typeof alg !== "string") {
+      out.push(f("medium", "alg-invalid", "alg is not a string", "Got " + JSON.stringify(alg) + "."));
+    } else if (alg.toLowerCase() === "none") {
+      out.push(f("critical", "alg-none", "Algorithm is none",
+        "The token is unsigned, so anyone can forge it." + (sig.length ? " The token even carries a signature part." : "")));
+    } else {
+      if (!sig.length) { out.push(f("high", "no-signature", "Signature part is empty", "Algorithm is " + alg + " but the token has no signature.")); }
+      if (HMAC[alg] && sig.length) {
+        var secret = await guess(alg, parsed, extra);
+        if (secret !== null) {
+          out.push(f("critical", "weak-secret", alg + " secret is guessable",
+            "The token verifies with the secret " + (secret === "" ? "(empty string)" : "'" + secret + "'") + "."));
+        } else {
+          out.push(f("info", "secret-not-guessed", "Secret was not guessed",
+            "Checked the built-in list" + (extra.length ? " and your extra secrets (" + extra.length + " entries)" : "") +
+            ". This does not prove the secret is strong."));
+        }
+      } else if (KNOWN.indexOf(alg) < 0) {
+        out.push(f("medium", "alg-unknown", "Unusual algorithm '" + alg + "'", "It is not one of the standard JWS algorithms."));
+      }
+    }
+
+    var kid = header.kid;
+    if (kid !== undefined && kid !== null) {
+      if (typeof kid !== "string") { out.push(f("low", "kid-type", "kid is not a string", "Got " + JSON.stringify(kid) + ".")); }
+      else {
+        for (var i = 0; i < KID_PATTERNS.length; i++) {
+          if (KID_PATTERNS[i][1].test(kid)) {
+            out.push(f("high", "kid-injection", "kid looks like " + KID_PATTERNS[i][0],
+              "kid = " + JSON.stringify(kid) + ". If the verifier uses kid in a file path, query or command, it can be abused."));
+            break;
+          }
+        }
+      }
+    }
+    ["jku", "x5u"].forEach(function (name) {
+      if (name in header) {
+        var url = header[name];
+        var d = name + " = " + JSON.stringify(url) + ". A verifier that fetches this URL lets the token author choose the key.";
+        if (typeof url === "string" && /^http:\/\//i.test(url)) { d += " It is also plain http."; }
+        out.push(f("high", "header-" + name, name + " header points to a key URL", d));
+      }
+    });
+    if ("jwk" in header) { out.push(f("high", "header-jwk", "Embedded jwk in the header", "A verifier must never trust a key that arrives inside the token.")); }
+    if ("x5c" in header) { out.push(f("medium", "header-x5c", "Embedded certificate chain (x5c)", "The chain must be validated against a trusted root, not accepted as is.")); }
+
+    var exp = payload.exp, iat = payload.iat, nbf = payload.nbf;
+    [["exp", exp], ["iat", iat], ["nbf", nbf]].forEach(function (pair) {
+      if (pair[0] in payload && !isNum(pair[1])) { out.push(f("medium", pair[0] + "-invalid", pair[0] + " is not a number", "Got " + JSON.stringify(pair[1]) + ".")); }
+    });
+    if (!("exp" in payload)) { out.push(f("medium", "exp-missing", "No exp claim", "The token never expires.")); }
+    else if (isNum(exp)) {
+      if (exp < now) { out.push(f("low", "expired", "Token is expired", "Expired " + fmtSpan(now - exp) + " ago (" + fmtTime(exp) + ").")); }
+      var lifetime = exp - (isNum(iat) ? iat : now);
+      for (var j = 0; j < LONG.length; j++) {
+        if (lifetime > LONG[j][0]) {
+          out.push(f(LONG[j][1], "exp-long", "Long lifetime: " + fmtSpan(lifetime),
+            "exp is " + fmtSpan(lifetime) + " after " + (isNum(iat) ? "iat" : "now") + " (" + fmtTime(exp) + ")."));
+          break;
+        }
+      }
+    }
+    if (isNum(nbf)) {
+      if (nbf > now) { out.push(f("medium", "nbf-future", "nbf is in the future", "Not valid for another " + fmtSpan(nbf - now) + " (" + fmtTime(nbf) + ").")); }
+      if (isNum(exp) && nbf > exp) { out.push(f("medium", "nbf-after-exp", "nbf is after exp", "The token can never be valid.")); }
+    }
+    if (isNum(iat) && iat > now + 300) { out.push(f("low", "iat-future", "iat is in the future", "Issued-at is " + fmtSpan(iat - now) + " ahead.")); }
+    if (!("iss" in payload)) { out.push(f("low", "iss-missing", "No iss claim", "The verifier cannot tell who issued the token.")); }
+    if (!("aud" in payload)) { out.push(f("low", "aud-missing", "No aud claim", "Without an audience, a token for one service may be accepted by another.")); }
+
+    var seen = {};
+    function add(sev, code, title, detail) {
+      var key = code + "|" + title;
+      if (!seen[key]) { seen[key] = true; out.push(f(sev, code, title, detail)); }
+    }
+    walk(payload, "", []).forEach(function (item) {
+      var path = item[0], key = item[1], value = item[2];
+      if (SECRET_KEYS.test(key)) { add("high", "claim-secret", "Claim '" + path + "' looks like a secret", "Tokens are only encoded, not encrypted. Anyone holding the token can read it."); }
+      else if (TOKEN_KEYS.test(key) && typeof value === "string" && value.length >= 20) { add("medium", "claim-token", "Claim '" + path + "' looks like a nested token", "Do not carry other credentials inside a token."); }
+      if (PII_HIGH.test(key)) { add("medium", "claim-pii", "Claim '" + path + "' looks like sensitive personal data", "Keep personal data out of tokens."); }
+      else if (PII_LOW.test(key)) { add("low", "claim-pii", "Claim '" + path + "' looks like personal data", "Anyone holding the token can read it."); }
+      if (typeof value === "string") {
+        for (var n = 0; n < VALUE_PATTERNS.length; n++) {
+          var p = VALUE_PATTERNS[n];
+          if (p[2].test(value)) {
+            if (p[0] === "low" && PII_LOW.test(key)) { break; }
+            add(p[0], p[0] === "low" ? "value-pii" : "value-secret", "Claim '" + path + "' contains " + p[1], "The value matches a known pattern.");
+            break;
+          }
+        }
+      }
+    });
+
+    var verified = null;
+    if (verifySecret) {
+      if (!HMAC[alg]) {
+        out.push(f("info", "verify-skipped", "Signature not verified", "Verify only supports HS256, HS384 and HS512 (token alg: " + JSON.stringify(alg) + ")."));
+      } else if (same(await hmac(alg, new TextEncoder().encode(verifySecret), parsed.signingInput), sig)) {
+        verified = true;
+        out.push(f("info", "verify-ok", "Signature is valid", "The " + alg + " signature matches the secret you gave."));
+      } else {
+        verified = false;
+        out.push(f("high", "verify-failed", "Signature is NOT valid", "The " + alg + " signature does not match the secret you gave."));
+      }
+    }
+    out.sort(function (a, b) { return SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity); });
+    return { header: header, payload: payload, findings: out, verified: verified };
+  }
+
+  function show(result, error) {
+    $("out").hidden = false;
+    $("error").textContent = error || "";
+    $("result").hidden = !!error;
+    $("decoded").hidden = !!error;
+    if (error) { return; }
+    var counts = SEVERITIES.map(function (s) {
+      var n = result.findings.filter(function (x) { return x.severity === s; }).length;
+      return n ? n + " " + s : "";
+    }).filter(Boolean);
+    $("summary").textContent = counts.length ? counts.join(", ") : "No findings";
+    var box = $("findings");
+    box.textContent = "";
+    result.findings.forEach(function (item) {
+      var row = document.createElement("div");
+      row.className = "finding";
+      var badge = document.createElement("span");
+      badge.className = "sev " + item.severity;
+      badge.textContent = item.severity.toUpperCase();
+      var title = document.createElement("span");
+      title.textContent = item.title;
+      row.appendChild(badge);
+      row.appendChild(title);
+      if (item.detail) {
+        var detail = document.createElement("div");
+        detail.className = "detail";
+        detail.textContent = item.detail;
+        row.appendChild(detail);
+      }
+      box.appendChild(row);
+    });
+    $("header").textContent = JSON.stringify(result.header, null, 2);
+    $("payload").textContent = JSON.stringify(result.payload, null, 2);
+    var notes = ["iat", "nbf", "exp"].filter(function (k) { return isNum(result.payload[k]); })
+      .map(function (k) { return k + " = " + fmtTime(result.payload[k]); });
+    $("times").textContent = notes.join("; ");
+  }
+
+  async function run() {
+    var extra = $("wordlist").value.split(/\r?\n/).filter(function (l) { return l.trim() !== ""; });
+    try {
+      show(await inspect($("token").value, extra, $("verify").value), "");
+    } catch (e) {
+      show(null, "Error: " + e.message);
+    }
+  }
+  $("go").addEventListener("click", run);
+  $("sample").addEventListener("click", function () { $("token").value = SAMPLE; $("wordlist").value = "letmein2\nsunshine\ntigerlily\ndragonfly\ncorrecthorse"; run(); });
+  window.jwtInspect = inspect;
+}());
+</script>
+</body>
+</html>
