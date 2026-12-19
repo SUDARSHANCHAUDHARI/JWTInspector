@@ -14,7 +14,7 @@ Use it to review tokens from your own apps or from a lab. Nothing leaves your ma
 
 - Decodes header and payload without verifying
 - Flags `alg: none` and an empty signature
-- Flags HS256, HS384 or HS512 tokens signed with a short or guessable secret, checked against a built-in short list or your own `--wordlist` file, offline
+- Flags HS256, HS384 or HS512 tokens signed with a short or guessable secret, checked offline against a built-in list, every secret up to 3 lowercase letters or digits, and your own `--wordlist` file
 - Flags missing `exp`, very long expiry, expired tokens and `nbf` in the future
 - Flags missing `iss` and `aud`
 - Flags `kid` values that look like path traversal, SQL or command injection
@@ -34,10 +34,11 @@ python3 jwtinspect.py <token> --verify-secret 'my-secret'
 echo '<token>' | python3 jwtinspect.py -
 ```
 
-Try it on the bundled fake token:
+Try it on the bundled fake token. The first run does not guess the secret. The second run adds a small wordlist and finds it:
 
 ```bash
 python3 jwtinspect.py "$(cat samples/weak-hs256.jwt)"
+python3 jwtinspect.py "$(cat samples/weak-hs256.jwt)" --wordlist samples/wordlist.txt
 ```
 
 Exit code is 0 when nothing at medium or above is found, 1 when something is, and 2 on a bad token.
