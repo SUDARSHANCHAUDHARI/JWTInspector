@@ -273,6 +273,56 @@ class CliTests(unittest.TestCase):
         self.assertIn("guessable", done.stdout)
         self.assertEqual(self.run_cli(token, "--wordlist", "/no/such/file").returncode, 2)
 
+    def test_huge_token_is_refused_fast(self):
+        token = make({"alg": "HS256"}, {"pad": "x" * 40000}, STRONG)
+        done = self.run_cli(token)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("too large", done.stderr)
+        done = self.run_cli("-", stdin=token * 3)
+        self.assertEqual(done.returncode, 2)
+
+    def test_deep_nesting_is_refused(self):
+        deep = {"a": 1}
+        for _ in range(jwtinspect.MAX_DEPTH + 1):
+            deep = {"a": deep}
+        done = self.run_cli(make({"alg": "HS256"}, deep, STRONG))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("nested more than", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_nesting_inside_the_limit_is_accepted(self):
+        deep = {"a": 1}
+        for _ in range(10):
+            deep = {"a": deep}
+        done = self.run_cli(make({"alg": "HS256"}, dict(GOOD_CLAIMS, nest=deep), STRONG), "--now", str(NOW))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_python_json_recursion_is_a_clean_error(self):
+        h = b64(b'{"alg":"HS256"}')
+        p = b64(b'{"a":' * 50000 + b"1" + b"}" * 50000)
+        done = self.run_cli("%s.%s.sig" % (h, p))
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_infinite_times_do_not_crash(self):
+        token = make({"alg": "HS256"}, {"iat": -1e999, "exp": 1e999}, STRONG)
+        done = self.run_cli(token, "--now", str(NOW))
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(done.returncode, 1)
+
+    def test_version_flag(self):
+        done = self.run_cli("--version")
+        self.assertEqual(done.returncode, 0)
+        self.assertIn(jwtinspect.VERSION, done.stdout)
+
+    def test_closed_pipe_is_quiet(self):
+        proc = subprocess.Popen([sys.executable, str(ROOT / "jwtinspect.py"),
+                                 make({"alg": "none"}, GOOD_CLAIMS)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc.stdout.close()
+        _, err = proc.communicate()
+        self.assertNotIn(b"Traceback", err)
+
     def test_sample_token(self):
         token = (ROOT / "samples" / "weak-hs256.jwt").read_text().strip()
         words = ROOT / "samples" / "wordlist.txt"

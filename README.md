@@ -49,6 +49,8 @@ python3 jwtinspect.py "$(cat samples/weak-hs256.jwt)" --wordlist samples/wordlis
 
 Exit code is 0 when nothing at medium or above is found, 1 when something is, and 2 on a bad token.
 
+Limits: a token longer than 32,768 characters, or a payload or header nested more than 64 levels, is refused with exit code 2. The secret check hashes the whole token once per guess, so a huge token would run for minutes. `python3 jwtinspect.py --version` prints the version, and the script is executable. Ctrl-C exits with 130.
+
 Run the tests:
 
 ```bash

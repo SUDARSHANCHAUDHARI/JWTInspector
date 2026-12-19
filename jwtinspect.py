@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import os
 import re
 import string
 import sys
@@ -41,6 +42,9 @@ WEAK_SECRETS = [
 ]
 BRUTE_CHARS = string.ascii_lowercase + string.digits
 BRUTE_MAX_LEN = 3
+VERSION = "1.0.0"
+MAX_TOKEN_CHARS = 32_768  # real tokens are a few KB; the secret check hashes the whole token once per guess
+MAX_DEPTH = 64
 
 KID_PATTERNS = (
     ("path traversal", re.compile(r"\.\.[/\\]|^/|^[a-zA-Z]:\\|/dev/|/etc/|/proc/", re.I)),
@@ -85,9 +89,26 @@ def decode_json(segment, name):
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise TokenError("%s is not valid JSON: %s" % (name, exc))
+    except RecursionError:
+        raise TokenError("%s is nested more than %d levels" % (name, MAX_DEPTH))
     if not isinstance(value, dict):
         raise TokenError("%s must be a JSON object" % name)
+    if too_deep(value):
+        raise TokenError("%s is nested more than %d levels" % (name, MAX_DEPTH))
     return value
+
+
+def too_deep(value):
+    """True when dicts and lists nest deeper than MAX_DEPTH (checked without recursion)."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_DEPTH:
+                return True
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def parse_token(token):
@@ -97,6 +118,8 @@ def parse_token(token):
         text = text[7:].strip()
     if not text:
         raise TokenError("empty token")
+    if len(text) > MAX_TOKEN_CHARS:
+        raise TokenError("token is too large (limit %d characters)" % MAX_TOKEN_CHARS)
     parts = text.split(".")
     if len(parts) == 5:
         raise TokenError("this looks like an encrypted token (JWE); only signed tokens (JWS) can be decoded")
@@ -129,7 +152,10 @@ def fmt_time(seconds):
 
 
 def fmt_span(seconds):
-    seconds = int(abs(seconds))
+    try:
+        seconds = int(abs(seconds))
+    except (OverflowError, ValueError):  # infinity or NaN
+        return "an out-of-range time"
     if seconds >= DAY:
         return "%.1f days" % (seconds / DAY)
     if seconds >= 3600:
@@ -380,9 +406,11 @@ def main(argv=None):
     parser.add_argument("--wordlist", metavar="FILE", help="file of candidate HMAC secrets, one per line")
     parser.add_argument("--verify-secret", metavar="SECRET", help="check an HS256/HS384/HS512 signature with this secret")
     parser.add_argument("--now", type=float, metavar="EPOCH", help="treat this Unix time as now (for repeatable runs)")
+    parser.add_argument("--version", action="version", version="jwtinspect " + VERSION)
     args = parser.parse_args(argv)
 
-    token = sys.stdin.read() if args.token == "-" else args.token
+    # Read one character past the limit so an oversized stdin is refused without loading all of it.
+    token = sys.stdin.read(MAX_TOKEN_CHARS + 1000) if args.token == "-" else args.token
     wordlist = None
     if args.wordlist:
         try:
@@ -395,12 +423,22 @@ def main(argv=None):
     except TokenError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
-    if args.json:
-        print(json.dumps(result, indent=2))
-    else:
-        print(format_report(result))
+    out = json.dumps(result, indent=2) if args.json else format_report(result)
+    try:
+        sys.stdout.write(out + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader (head, less) went away. Stop quietly and keep Python from complaining at exit.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
     return exit_code(result)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        sys.exit(130)
