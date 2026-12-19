@@ -142,6 +142,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospa
     var text = (token || "").trim();
     if (/^bearer /i.test(text)) { text = text.slice(7).trim(); }
     if (!text) { throw new Error("empty token"); }
+    if (text.length > 32768) { throw new Error("token is too large (limit 32768 characters)"); }
     var parts = text.split(".");
     if (parts.length === 5) { throw new Error("this looks like an encrypted token (JWE); only signed tokens (JWS) can be decoded"); }
     if (parts.length !== 3) { throw new Error("expected 3 dot-separated parts, found " + parts.length); }
